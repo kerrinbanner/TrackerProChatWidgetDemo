@@ -15,7 +15,7 @@ Lightweight, self-contained AI chat embed designed for external customer website
 - **Connection State Banner**: Real-time SignalR socket status indicator directly below the header (Reconnecting with spinner, Polling fallback, Offline alert).
 - **Responsive Mobile Bottom Sheet**: Automatically adapts to viewport width. On devices `< 600px`, expands into a native-feeling bottom sheet with touch drag-handle and iOS safe-area padding.
 - **Voice Speech-to-Text (Mic)**: Browser-native Web Speech API (`en-GB`) dictation.
-- **File & Photo Attachments**: Seamless upload to `POST /chat/attachment` (up to 10MB; PDF, PNG, JPG, WEBP) with chip previews and deletion controls.
+- **File & Photo Attachments**: Seamless upload to `POST /svc/c8q3/attachment` (up to 10MB; PDF, PNG, JPG, WEBP) with chip previews and deletion controls.
 - **Live SignalR Streaming**: Supports real-time token streaming (`AssistantDelta`) and multi-actor typing indicators (AI vs Human Agent).
 - **Tenant Theming**: Configurable via HTML data-attributes (`data-primary-color`, `data-accent-color`, `data-title`, `data-logo-url`).
 
@@ -94,15 +94,15 @@ Include the script tag before `</body>` on any website:
 
 ## API & Hub Integration Details
 
-1. `POST /chat/widget/start`
+1. `POST /svc/c8q3/widget/start`
    - Payload: `{ siteKey, origin, visitorName, visitorEmail, visitorPhone? }`
-   - Returns JWT `accessToken`, `chatSessionId`, and `hubPath` (e.g. `/chathub`).
-2. `POST /chat/message`
+   - Returns JWT `accessToken`, `chatSessionId`, and `hubPath` (e.g. `/deskline`).
+2. `POST /svc/c8q3/message`
    - Header: `Authorization: Bearer {token}`
    - Payload: `{ ChatSessionId, Text, Attachments }`
-3. `POST /chat/escalate`
+3. `POST /svc/c8q3/escalate`
    - Queues chat for human agent in TrackerPro Admin split inbox.
-4. `POST /chat/session/end`
+4. `POST /svc/c8q3/session/end`
    - Closes active session.
 5. SignalR Hub Events:
    - `ReceiveMessage(message)`: Incoming message from AI or dispatcher.

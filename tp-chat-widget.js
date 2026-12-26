@@ -40,7 +40,7 @@
   var state = {
     token: null,
     chatSessionId: null,
-    hubPath: "/chathub",
+    hubPath: "/deskline",
     open: false,
     busy: false,
     pendingAttachments: [],
@@ -68,7 +68,7 @@
       }
       state.token = saved.token;
       state.chatSessionId = saved.chatSessionId;
-      state.hubPath = saved.hubPath || "/chathub";
+      state.hubPath = saved.hubPath || "/deskline";
       state.preChatDone = true;
       if (saved.visitorName) cfg.visitorName = saved.visitorName;
       if (saved.visitorEmail) cfg.visitorEmail = saved.visitorEmail;
@@ -260,7 +260,7 @@
   function downloadAttachment(att) {
     var blobPath = att.BlobPath || att.blobPath;
     if (!blobPath || !state.chatSessionId || !state.token) return;
-    var url = apiUrl("/chat/attachment/download?chatSessionId=" + encodeURIComponent(state.chatSessionId)
+    var url = apiUrl("/svc/c8q3/attachment/download?chatSessionId=" + encodeURIComponent(state.chatSessionId)
       + "&blobPath=" + encodeURIComponent(blobPath));
     fetch(url, { headers: { Authorization: "Bearer " + state.token } })
       .then(function (res) {
@@ -363,7 +363,7 @@
               downloadAttachment(a);
             });
             files.appendChild(thumbWrap);
-            var url = apiUrl("/chat/attachment/download?chatSessionId=" + encodeURIComponent(state.chatSessionId)
+            var url = apiUrl("/svc/c8q3/attachment/download?chatSessionId=" + encodeURIComponent(state.chatSessionId)
               + "&blobPath=" + encodeURIComponent(a.BlobPath || a.blobPath));
             fetch(url, { headers: { Authorization: "Bearer " + state.token } })
               .then(function (res) { return res.ok ? res.blob() : null; })
@@ -420,7 +420,7 @@
 
   function pollMessages() {
     if (!state.token || !state.chatSessionId) return;
-    fetch(apiUrl("/chat/messages/" + encodeURIComponent(state.chatSessionId)), {
+    fetch(apiUrl("/svc/c8q3/messages/" + encodeURIComponent(state.chatSessionId)), {
       headers: { Authorization: "Bearer " + state.token, Accept: "application/json" }
     }).then(function (res) {
       return res.text().then(function (raw) {
@@ -479,7 +479,7 @@
     }
     setPreChatVisible(false);
     setConnectionBanner("reconnecting", "Starting chat session...");
-    return postJson("/chat/widget/start", {
+    return postJson("/svc/c8q3/widget/start", {
       siteKey: cfg.siteKey,
       origin: window.location.origin || "*",
       visitorName: (cfg.visitorName || "").trim(),
@@ -489,7 +489,7 @@
     }).then(function (data) {
       state.token = data.accessToken || data.AccessToken;
       state.chatSessionId = data.chatSessionId || data.ChatSessionId;
-      state.hubPath = data.hubPath || data.HubPath || "/chathub";
+      state.hubPath = data.hubPath || data.HubPath || "/deskline";
       persistSession(data);
       var mode = data.orchestratorMode || data.OrchestratorMode || "AI";
       setConnectionBanner("connected");
@@ -536,7 +536,7 @@
     setConnectionBanner("reconnecting", "Connecting to live updates...");
     window.TpChatSignalR.connect({
       apiBase: cfg.apiBase,
-      hubPath: state.hubPath || "/chathub",
+      hubPath: state.hubPath || "/deskline",
       accessToken: state.token,
       chatSessionId: state.chatSessionId,
       handlers: {
@@ -615,7 +615,7 @@
 
     ensureSession()
       .then(function () {
-        return postJson("/chat/message", {
+        return postJson("/svc/c8q3/message", {
           ChatSessionId: state.chatSessionId,
           Text: text || "",
           Attachments: attachments
@@ -653,7 +653,7 @@
         var fd = new FormData();
         fd.append("chatSessionId", String(state.chatSessionId));
         fd.append("file", file);
-        fetch(apiUrl("/chat/attachment"), {
+        fetch(apiUrl("/svc/c8q3/attachment"), {
           method: "POST",
           headers: { Authorization: "Bearer " + state.token },
           body: fd
@@ -708,7 +708,7 @@
   function escalate() {
     if (!state.token || !state.chatSessionId || state.busy) return;
     setBusy(true);
-    postJson("/chat/escalate", {
+    postJson("/svc/c8q3/escalate", {
       ChatSessionId: state.chatSessionId,
       Reason: "Visitor requested a human from chat widget"
     }, state.token)
@@ -733,7 +733,7 @@
     if (!window.confirm("End this conversation?")) return;
 
     setBusy(true);
-    postJson("/chat/session/end", {
+    postJson("/svc/c8q3/session/end", {
       ChatSessionId: state.chatSessionId,
       Reason: "Visitor ended chat from widget"
     }, state.token)

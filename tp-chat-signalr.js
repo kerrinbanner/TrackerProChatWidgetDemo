@@ -9,7 +9,7 @@
   function connectChatHub(options) {
     options = options || {};
     var apiBase = String(options.apiBase || "").replace(/\/+$/, "");
-    var hubPath = options.hubPath || "/chathub";
+    var hubPath = options.hubPath || "/deskline";
     if (hubPath.charAt(0) !== "/") hubPath = "/" + hubPath;
     var token = options.accessToken || "";
     var chatSessionId = options.chatSessionId;
