@@ -328,7 +328,7 @@
     showOtpError("");
     return postJson("/svc/c8q3/widget/otp/send", {
       chatSessionId: state.chatSessionId
-    }).then(function (data) {
+    }, state.token).then(function (data) {
       state.otpSent = true;
       var ok = data && (data.ok === true || data.Ok === true);
       var msg = (data && (data.message || data.Message)) || "If we can send to that address, a code was sent.";
@@ -357,7 +357,7 @@
     return postJson("/svc/c8q3/widget/otp/verify", {
       chatSessionId: state.chatSessionId,
       code: code
-    }).then(function (data) {
+    }, state.token).then(function (data) {
       var ok = data && (data.ok === true || data.Ok === true);
       if (!ok) {
         showOtpError((data && (data.message || data.Message)) || "Invalid code.");
@@ -429,7 +429,7 @@
     return postJson("/svc/c8q3/widget/identity/bind", {
       chatSessionId: state.chatSessionId,
       matchId: matchId
-    }).then(function (data) {
+    }, state.token).then(function (data) {
       var ok = data && (data.ok === true || data.Ok === true);
       if (!ok) {
         showMatchError((data && (data.message || data.Message)) || "Could not link that account.");
@@ -494,7 +494,7 @@
     return postJson("/svc/c8q3/widget/forms/prefill", {
       chatSessionId: state.chatSessionId,
       moduleType: moduleType
-    }).then(function (prefill) {
+    }, state.token).then(function (prefill) {
       return fetch(apiUrl("/svc/c8q3/widget/forms/schemas"), {
         headers: { Authorization: "Bearer " + state.token }
       }).then(function (res) {
@@ -574,7 +574,7 @@
       schemaVersion: state.activeFormVersion || 1,
       values: collectFormValues(),
       idempotencyKey: idem
-    }).then(function (data) {
+    }, state.token).then(function (data) {
       var ok = data && (data.ok === true || data.Ok === true);
       var msg = (data && (data.message || data.Message)) || (ok ? "Submitted." : "Submit failed.");
       if (!ok) {
@@ -986,7 +986,7 @@
     postJson("/svc/c8q3/widget/forms/suggest", {
       chatSessionId: state.chatSessionId,
       text: text
-    }).then(function (s) {
+    }, state.token).then(function (s) {
       if (!s || !(s.ok === true || s.Ok === true)) return;
       if (!(s.looksLikeQuoteOrEstimate || s.LooksLikeQuoteOrEstimate)) return;
       addMessage("System",
