@@ -50,6 +50,11 @@
     pollTimer: null,
     renderedIds: {},
     preChatDone: false,
+    emailVerified: false,
+    identityBound: false,
+    otpSent: false,
+    activeFormModule: null,
+    activeFormVersion: 1,
     connState: "disconnected", // connecting, connected, reconnecting, disconnected, polling
     isAgentHandling: false
   };
@@ -70,6 +75,8 @@
       state.chatSessionId = saved.chatSessionId;
       state.hubPath = saved.hubPath || "/deskline";
       state.preChatDone = true;
+      state.emailVerified = !!saved.emailVerified;
+      state.identityBound = !!saved.identityBound;
       if (saved.visitorName) cfg.visitorName = saved.visitorName;
       if (saved.visitorEmail) cfg.visitorEmail = saved.visitorEmail;
       if (saved.visitorPhone) cfg.visitorPhone = saved.visitorPhone;
@@ -85,7 +92,9 @@
         expiresUtc: data && (data.expiresUtc || data.ExpiresUtc) || null,
         visitorName: cfg.visitorName || "",
         visitorEmail: cfg.visitorEmail || "",
-        visitorPhone: cfg.visitorPhone || ""
+        visitorPhone: cfg.visitorPhone || "",
+        emailVerified: !!state.emailVerified,
+        identityBound: !!state.identityBound
       }));
     } catch (e) { /* ignore */ }
   }
@@ -203,7 +212,10 @@
     if (!panel || !pre) return;
     if (show) {
       panel.classList.add("tp-prechat-open");
+      panel.classList.remove("tp-identity-open");
       pre.classList.add("tp-show");
+      setOtpVisible(false);
+      setMatchVisible(false);
       var nameInput = document.getElementById("tp-prechat-name");
       if (nameInput) {
         nameInput.value = cfg.visitorName || "";
@@ -219,6 +231,39 @@
     }
   }
 
+  function setIdentityShellOpen(open) {
+    var panel = document.getElementById("tp-chat-panel");
+    if (!panel) return;
+    if (open) panel.classList.add("tp-identity-open");
+    else panel.classList.remove("tp-identity-open");
+  }
+
+  function setOtpVisible(show) {
+    var otp = document.getElementById("tp-chat-otp");
+    if (!otp) return;
+    if (show) {
+      setIdentityShellOpen(true);
+      otp.classList.add("tp-show");
+      var emailHint = document.getElementById("tp-otp-email-hint");
+      if (emailHint) emailHint.textContent = cfg.visitorEmail || "";
+      var codeInput = document.getElementById("tp-otp-code");
+      if (codeInput) setTimeout(function () { codeInput.focus(); }, 40);
+    } else {
+      otp.classList.remove("tp-show");
+    }
+  }
+
+  function setMatchVisible(show) {
+    var match = document.getElementById("tp-chat-match");
+    if (!match) return;
+    if (show) {
+      setIdentityShellOpen(true);
+      match.classList.add("tp-show");
+    } else {
+      match.classList.remove("tp-show");
+    }
+  }
+
   function showPreChatError(msg) {
     var err = document.getElementById("tp-chat-prechat-error");
     if (!err) return;
@@ -229,6 +274,334 @@
       err.textContent = "";
       err.classList.remove("tp-show");
     }
+  }
+
+  function showOtpError(msg) {
+    var err = document.getElementById("tp-chat-otp-error");
+    if (!err) return;
+    if (msg) {
+      err.textContent = msg;
+      err.classList.add("tp-show");
+    } else {
+      err.textContent = "";
+      err.classList.remove("tp-show");
+    }
+  }
+
+  function showMatchError(msg) {
+    var err = document.getElementById("tp-chat-match-error");
+    if (!err) return;
+    if (msg) {
+      err.textContent = msg;
+      err.classList.add("tp-show");
+    } else {
+      err.textContent = "";
+      err.classList.remove("tp-show");
+    }
+  }
+
+  function finishIdentityUi() {
+    setOtpVisible(false);
+    setMatchVisible(false);
+    setIdentityShellOpen(false);
+    setPreChatVisible(false);
+  }
+
+  function applyHistoryMessages(history) {
+    if (!history || !history.length) return;
+    for (var i = 0; i < history.length; i++) {
+      var m = history[i];
+      var id = m.id || m.Id;
+      if (id && state.renderedIds[id]) continue;
+      if (id) state.renderedIds[id] = true;
+      var sender = m.sender || m.Sender || "System";
+      var text = m.text || m.Text || "";
+      var cls = "tp-msg-system";
+      if (/user/i.test(sender)) cls = "tp-msg-user";
+      else if (/ai|assistant/i.test(sender)) cls = "tp-msg-ai";
+      else if (/agent/i.test(sender)) cls = "tp-msg-agent";
+      addMessage(sender, text, cls);
+    }
+  }
+
+  function sendOtp() {
+    showOtpError("");
+    return postJson("/svc/c8q3/widget/otp/send", {
+      chatSessionId: state.chatSessionId
+    }).then(function (data) {
+      state.otpSent = true;
+      var ok = data && (data.ok === true || data.Ok === true);
+      var msg = (data && (data.message || data.Message)) || "If we can send to that address, a code was sent.";
+      var hint = document.getElementById("tp-otp-status");
+      if (hint) hint.textContent = msg;
+      var dev = data && (data.devCode || data.DevCode);
+      if (dev) {
+        var codeInput = document.getElementById("tp-otp-code");
+        if (codeInput) codeInput.value = dev;
+      }
+      if (!ok) showOtpError(msg);
+      return data;
+    });
+  }
+
+  function verifyOtp() {
+    var codeInput = document.getElementById("tp-otp-code");
+    var code = codeInput ? codeInput.value.trim() : "";
+    showOtpError("");
+    if (!code || code.length < 4) {
+      showOtpError("Enter the verification code from your email.");
+      return Promise.resolve();
+    }
+    var btn = document.getElementById("tp-chat-otp-verify");
+    if (btn) btn.disabled = true;
+    return postJson("/svc/c8q3/widget/otp/verify", {
+      chatSessionId: state.chatSessionId,
+      code: code
+    }).then(function (data) {
+      var ok = data && (data.ok === true || data.Ok === true);
+      if (!ok) {
+        showOtpError((data && (data.message || data.Message)) || "Invalid code.");
+        return;
+      }
+      state.emailVerified = !!(data.emailVerified || data.EmailVerified);
+      state.identityBound = !!(data.identityBound || data.IdentityBound);
+      var token = data.accessToken || data.AccessToken;
+      if (token) {
+        state.token = token;
+        persistSession(data);
+        connectHub();
+      } else {
+        persistSession(data);
+      }
+      applyHistoryMessages(data.history || data.History);
+
+      var needsMatch = !!(data.needsMatchSelect || data.NeedsMatchSelect);
+      var matches = data.matches || data.Matches || [];
+      if (needsMatch && matches.length) {
+        renderMatchOptions(matches);
+        setOtpVisible(false);
+        setMatchVisible(true);
+        return;
+      }
+
+      finishIdentityUi();
+      if (state.identityBound) {
+        addMessage("System", "Email verified and account linked. You can ask about visits and jobs.", "tp-msg-system");
+      } else {
+        addMessage("System",
+          (data.message || data.Message)
+            || "Email verified. We could not match an existing account - ask a general question or talk to a person.",
+          "tp-msg-system");
+      }
+    }).catch(function (err) {
+      showOtpError(err && err.message ? err.message : "Could not verify code.");
+    }).then(function () {
+      if (btn) btn.disabled = false;
+    });
+  }
+
+  function renderMatchOptions(matches) {
+    var list = document.getElementById("tp-chat-match-list");
+    if (!list) return;
+    list.innerHTML = "";
+    showMatchError("");
+    for (var i = 0; i < matches.length; i++) {
+      (function (m) {
+        var matchId = m.matchId || m.MatchId;
+        var name = m.displayName || m.DisplayName || "Account";
+        var addr = m.addressPreview || m.AddressPreview || "";
+        var source = m.source || m.Source || "";
+        var btn = el("button", "tp-match-card");
+        btn.type = "button";
+        btn.innerHTML = "<strong>" + escapeHtml(name) + "</strong>"
+          + (addr ? "<span>" + escapeHtml(addr) + "</span>" : "")
+          + (source ? "<em>" + escapeHtml(source) + "</em>" : "");
+        btn.addEventListener("click", function () {
+          bindMatch(matchId);
+        });
+        list.appendChild(btn);
+      })(matches[i]);
+    }
+  }
+
+  function bindMatch(matchId) {
+    showMatchError("");
+    return postJson("/svc/c8q3/widget/identity/bind", {
+      chatSessionId: state.chatSessionId,
+      matchId: matchId
+    }).then(function (data) {
+      var ok = data && (data.ok === true || data.Ok === true);
+      if (!ok) {
+        showMatchError((data && (data.message || data.Message)) || "Could not link that account.");
+        return;
+      }
+      state.identityBound = true;
+      var token = data.accessToken || data.AccessToken;
+      if (token) {
+        state.token = token;
+        persistSession(data);
+        connectHub();
+      } else {
+        persistSession(data);
+      }
+      finishIdentityUi();
+      addMessage("System", "Account linked. You can ask about visits and jobs.", "tp-msg-system");
+    }).catch(function (err) {
+      showMatchError(err && err.message ? err.message : "Could not link that account.");
+    });
+  }
+
+  function continueWithoutAccount() {
+    finishIdentityUi();
+    addMessage("System",
+      "Continuing without a linked account. General questions, New enquiry, and Talk to a person are available.",
+      "tp-msg-system");
+  }
+
+  function setFormVisible(show) {
+    var form = document.getElementById("tp-chat-form");
+    var panel = document.getElementById("tp-chat-panel");
+    if (!form || !panel) return;
+    if (show) {
+      panel.classList.add("tp-form-open");
+      form.classList.add("tp-show");
+    } else {
+      panel.classList.remove("tp-form-open");
+      form.classList.remove("tp-show");
+    }
+  }
+
+  function showFormError(msg) {
+    var err = document.getElementById("tp-chat-form-error");
+    if (!err) return;
+    if (msg) {
+      err.textContent = msg;
+      err.classList.add("tp-show");
+    } else {
+      err.textContent = "";
+      err.classList.remove("tp-show");
+    }
+  }
+
+  function openWidgetForm(moduleType) {
+    showFormError("");
+    setFormVisible(true);
+    var title = document.getElementById("tp-form-title");
+    if (title) title.textContent = "Loading form...";
+    var fieldsHost = document.getElementById("tp-form-fields");
+    if (fieldsHost) fieldsHost.innerHTML = "";
+
+    return postJson("/svc/c8q3/widget/forms/prefill", {
+      chatSessionId: state.chatSessionId,
+      moduleType: moduleType
+    }).then(function (prefill) {
+      return fetch(apiUrl("/svc/c8q3/widget/forms/schemas"), {
+        headers: { Authorization: "Bearer " + state.token }
+      }).then(function (res) {
+        return res.json().then(function (schemas) {
+          return { prefill: prefill, schemas: schemas };
+        });
+      });
+    }).then(function (bundle) {
+      var schemas = bundle.schemas || [];
+      var schema = null;
+      for (var i = 0; i < schemas.length; i++) {
+        var s = schemas[i];
+        if ((s.moduleType || s.ModuleType) === moduleType) {
+          schema = s;
+          break;
+        }
+      }
+      if (!schema) throw new Error("Form schema not found.");
+      state.activeFormModule = moduleType;
+      state.activeFormVersion = schema.schemaVersion || schema.SchemaVersion || 1;
+      if (title) title.textContent = schema.title || schema.Title || moduleType;
+      var values = (bundle.prefill && (bundle.prefill.values || bundle.prefill.Values)) || {};
+      renderFormFields(schema.fields || schema.Fields || [], values);
+    }).catch(function (err) {
+      showFormError(err && err.message ? err.message : "Could not open form.");
+    });
+  }
+
+  function renderFormFields(fields, values) {
+    var host = document.getElementById("tp-form-fields");
+    if (!host) return;
+    host.innerHTML = "";
+    for (var i = 0; i < fields.length; i++) {
+      var f = fields[i];
+      var name = f.name || f.Name;
+      var label = f.label || f.Label || name;
+      var type = (f.type || f.Type || "text").toLowerCase();
+      var wrap = el("div", "tp-field");
+      var lab = el("label", null, label + ((f.required || f.Required) ? " *" : ""));
+      lab.setAttribute("for", "tp-form-" + name);
+      var input;
+      if (type === "textarea") {
+        input = document.createElement("textarea");
+        input.rows = 3;
+      } else {
+        input = document.createElement("input");
+        input.type = (type === "email" || type === "tel" || type === "date") ? type : "text";
+      }
+      input.id = "tp-form-" + name;
+      input.setAttribute("data-field", name);
+      if (values && values[name]) input.value = values[name];
+      wrap.appendChild(lab);
+      wrap.appendChild(input);
+      host.appendChild(wrap);
+    }
+  }
+
+  function collectFormValues() {
+    var values = {};
+    var host = document.getElementById("tp-form-fields");
+    if (!host) return values;
+    var nodes = host.querySelectorAll("[data-field]");
+    for (var i = 0; i < nodes.length; i++) {
+      values[nodes[i].getAttribute("data-field")] = nodes[i].value;
+    }
+    return values;
+  }
+
+  function submitWidgetForm() {
+    showFormError("");
+    var btn = document.getElementById("tp-chat-form-submit");
+    if (btn) btn.disabled = true;
+    var idem = "ui-" + state.chatSessionId + "-" + state.activeFormModule + "-" + Date.now();
+    return postJson("/svc/c8q3/widget/forms/submit", {
+      chatSessionId: state.chatSessionId,
+      moduleType: state.activeFormModule,
+      schemaVersion: state.activeFormVersion || 1,
+      values: collectFormValues(),
+      idempotencyKey: idem
+    }).then(function (data) {
+      var ok = data && (data.ok === true || data.Ok === true);
+      var msg = (data && (data.message || data.Message)) || (ok ? "Submitted." : "Submit failed.");
+      if (!ok) {
+        showFormError(msg);
+        return;
+      }
+      setFormVisible(false);
+      addMessage("System", msg, "tp-msg-system");
+    }).catch(function (err) {
+      showFormError(err && err.message ? err.message : "Submit failed.");
+    }).then(function () {
+      if (btn) btn.disabled = false;
+    });
+  }
+
+  function ensureIdentityFlow() {
+    if (state.identityBound || state.emailVerified) {
+      finishIdentityUi();
+      return Promise.resolve();
+    }
+    setPreChatVisible(false);
+    setMatchVisible(false);
+    setOtpVisible(true);
+    if (state.otpSent) return Promise.resolve();
+    return sendOtp().catch(function (err) {
+      showOtpError(err && err.message ? err.message : "Could not send verification email.");
+    });
   }
 
   function autosizeInput(input) {
@@ -467,7 +840,7 @@
         startPolling();
         pollMessages();
       }
-      return Promise.resolve();
+      return ensureIdentityFlow();
     }
     if (!cfg.siteKey) {
       return Promise.reject(new Error("Missing data-site-key (format CompanyName|key)."));
@@ -490,15 +863,18 @@
       state.token = data.accessToken || data.AccessToken;
       state.chatSessionId = data.chatSessionId || data.ChatSessionId;
       state.hubPath = data.hubPath || data.HubPath || "/deskline";
+      state.emailVerified = false;
+      state.identityBound = false;
+      state.otpSent = false;
       persistSession(data);
-      var mode = data.orchestratorMode || data.OrchestratorMode || "AI";
       setConnectionBanner("connected");
       addMessage("System",
-        "Welcome " + (cfg.visitorName || "").trim() + ". Connected to TrackerPro field-service assistance.",
+        "Welcome " + (cfg.visitorName || "").trim() + ". Verify your email to continue.",
         "tp-msg-system");
       connectHub();
       startPolling();
       pollMessages();
+      return ensureIdentityFlow();
     });
   }
 
@@ -605,6 +981,21 @@
     });
   }
 
+  function maybeOfferQuoteForm(text) {
+    if (!text || !state.token || !state.chatSessionId) return;
+    postJson("/svc/c8q3/widget/forms/suggest", {
+      chatSessionId: state.chatSessionId,
+      text: text
+    }).then(function (s) {
+      if (!s || !(s.ok === true || s.Ok === true)) return;
+      if (!(s.looksLikeQuoteOrEstimate || s.LooksLikeQuoteOrEstimate)) return;
+      addMessage("System",
+        "Sounds like you want a quote or estimate for some work. "
+        + "Use Quote / estimate if your account is linked, or New enquiry if you are a new customer.",
+        "tp-msg-system");
+    }).catch(function () { /* ignore */ });
+  }
+
   function sendMessage(text, attachments) {
     attachments = attachments || [];
     if ((!text && !attachments.length) || state.busy) return;
@@ -628,6 +1019,7 @@
         } else {
           pollMessages();
         }
+        maybeOfferQuoteForm(text);
       })
       .catch(function (err) {
         hideTypingIndicator();
@@ -728,10 +1120,26 @@
       .then(function () { setBusy(false); });
   }
 
+  function setEndConfirmVisible(show) {
+    var box = document.getElementById("tp-chat-end-confirm");
+    if (!box) return;
+    if (show) {
+      box.classList.add("tp-show");
+      var cancel = document.getElementById("tp-chat-end-cancel");
+      if (cancel) cancel.focus();
+    } else {
+      box.classList.remove("tp-show");
+    }
+  }
+
   function endChat() {
     if (!state.token || !state.chatSessionId || state.busy) return;
-    if (!window.confirm("End this conversation?")) return;
+    setEndConfirmVisible(true);
+  }
 
+  function confirmEndChat() {
+    if (!state.token || !state.chatSessionId || state.busy) return;
+    setEndConfirmVisible(false);
     setBusy(true);
     postJson("/svc/c8q3/session/end", {
       ChatSessionId: state.chatSessionId,
@@ -911,6 +1319,84 @@
     preForm.appendChild(preStart);
     prechat.appendChild(preForm);
 
+    // Email OTP step
+    var otp = el("div");
+    otp.id = "tp-chat-otp";
+    otp.innerHTML = '<span class="tp-prechat-badge">Verify email</span>'
+      + '<h3>Enter your code</h3>'
+      + '<p>We sent a verification code to <strong id="tp-otp-email-hint"></strong>. '
+      + 'Enter it below to continue.</p>';
+    var otpStatus = el("div");
+    otpStatus.id = "tp-otp-status";
+    otpStatus.className = "tp-otp-status";
+    otp.appendChild(otpStatus);
+    var otpForm = el("form");
+    otpForm.id = "tp-chat-otp-form";
+    var otpField = el("div", "tp-field");
+    var otpLab = el("label", null, "Verification code");
+    otpLab.setAttribute("for", "tp-otp-code");
+    var otpInput = document.createElement("input");
+    otpInput.id = "tp-otp-code";
+    otpInput.type = "text";
+    otpInput.inputMode = "numeric";
+    otpInput.autocomplete = "one-time-code";
+    otpInput.maxLength = 8;
+    otpInput.placeholder = "6-digit code";
+    otpField.appendChild(otpLab);
+    otpField.appendChild(otpInput);
+    otpForm.appendChild(otpField);
+    var otpErr = el("div");
+    otpErr.id = "tp-chat-otp-error";
+    otpForm.appendChild(otpErr);
+    var otpVerify = el("button", null, "Verify");
+    otpVerify.id = "tp-chat-otp-verify";
+    otpVerify.type = "submit";
+    otpForm.appendChild(otpVerify);
+    otp.appendChild(otpForm);
+    var otpResend = el("button", "tp-link-btn", "Resend code");
+    otpResend.id = "tp-chat-otp-resend";
+    otpResend.type = "button";
+    otp.appendChild(otpResend);
+
+    // Match picker
+    var match = el("div");
+    match.id = "tp-chat-match";
+    match.innerHTML = '<span class="tp-prechat-badge">Choose account</span>'
+      + '<h3>Which account is yours?</h3>'
+      + '<p>More than one account matched this email. Select the correct one.</p>';
+    var matchList = el("div");
+    matchList.id = "tp-chat-match-list";
+    match.appendChild(matchList);
+    var matchErr = el("div");
+    matchErr.id = "tp-chat-match-error";
+    match.appendChild(matchErr);
+    var matchSkip = el("button", "tp-link-btn", "Continue without linking");
+    matchSkip.id = "tp-chat-match-skip";
+    matchSkip.type = "button";
+    match.appendChild(matchSkip);
+
+    // Create form panel
+    var formPanel = el("div");
+    formPanel.id = "tp-chat-form";
+    formPanel.innerHTML = '<span class="tp-prechat-badge">Request</span>'
+      + '<h3 id="tp-form-title">Form</h3>'
+      + '<p>Review the details below, change anything that looks wrong, then submit. '
+      + 'You do not need to wait in chat after submitting.</p>';
+    var formFields = el("div");
+    formFields.id = "tp-form-fields";
+    formPanel.appendChild(formFields);
+    var formErr = el("div");
+    formErr.id = "tp-chat-form-error";
+    formPanel.appendChild(formErr);
+    var formSubmit = el("button", null, "Submit request");
+    formSubmit.id = "tp-chat-form-submit";
+    formSubmit.type = "button";
+    formPanel.appendChild(formSubmit);
+    var formCancel = el("button", "tp-link-btn", "Cancel");
+    formCancel.id = "tp-chat-form-cancel";
+    formCancel.type = "button";
+    formPanel.appendChild(formCancel);
+
     // Message stream
     var messages = el("div");
     messages.id = "tp-chat-messages";
@@ -923,12 +1409,39 @@
       {
         label: "Next visit",
         icon: '<svg viewBox="0 0 24 24"><path d="M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zm0-12H5V6h14v2z"/></svg>',
-        intentMessage: "When is our next scheduled engineer visit?"
+        intentMessage: "When is our next scheduled engineer visit?",
+        needsBound: true
       },
       {
         label: "Open jobs",
         icon: '<svg viewBox="0 0 24 24"><path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z"/></svg>',
-        intentMessage: "What are the open jobs or service calls for this site?"
+        intentMessage: "What are the open jobs or service calls for this site?",
+        needsBound: true
+      },
+      {
+        label: "Enquire",
+        icon: '<svg viewBox="0 0 24 24"><path d="M20 15.5c-1.25 0-2.45-.2-3.57-.57-.35-.11-.74-.03-1.02.24l-2.2 2.2c-2.83-1.44-5.15-3.75-6.59-6.59l2.2-2.21c.28-.27.36-.66.25-1.01C8.7 6.45 8.5 5.25 8.5 4c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1 0 9.39 7.61 17 17 17 .55 0 1-.45 1-1v-3.5c0-.55-.45-1-1-1z"/></svg>',
+        formModule: "Call",
+        needsBound: true
+      },
+      {
+        label: "Quote / estimate",
+        icon: '<svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>',
+        formModule: "Quote",
+        needsBound: true
+      },
+      {
+        label: "Report fault",
+        icon: '<svg viewBox="0 0 24 24"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>',
+        formModule: "FaultJob",
+        needsBound: true
+      },
+      {
+        label: "New enquiry",
+        icon: '<svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>',
+        formModule: "NewCustomer",
+        needsBound: false,
+        needsEmail: true
       },
       {
         label: "Talk to a person",
@@ -944,9 +1457,32 @@
       chipBtn.addEventListener("click", function () {
         if (c.action === "escalate") {
           escalate();
-        } else {
-          sendMessage(c.intentMessage);
+          return;
         }
+        if (c.formModule) {
+          if (c.needsBound && !state.identityBound) {
+            addMessage("System",
+              "Verify your email and link an account first, or use New enquiry / Talk to a person.",
+              "tp-msg-system");
+            ensureIdentityFlow();
+            return;
+          }
+          if (c.needsEmail && !state.emailVerified && !state.identityBound) {
+            addMessage("System", "Verify your email first.", "tp-msg-system");
+            ensureIdentityFlow();
+            return;
+          }
+          openWidgetForm(c.formModule);
+          return;
+        }
+        if (!state.identityBound) {
+          addMessage("System",
+            "Verify your email and link an account first, or use Talk to a person for help.",
+            "tp-msg-system");
+          ensureIdentityFlow();
+          return;
+        }
+        sendMessage(c.intentMessage);
       });
       chips.appendChild(chipBtn);
     });
@@ -978,6 +1514,19 @@
     endBtn.id = "tp-chat-end";
     endBtn.type = "button";
     endBtn.title = "End this conversation";
+
+    var endConfirm = el("div");
+    endConfirm.id = "tp-chat-end-confirm";
+    endConfirm.setAttribute("role", "dialog");
+    endConfirm.setAttribute("aria-modal", "true");
+    endConfirm.setAttribute("aria-labelledby", "tp-chat-end-confirm-title");
+    endConfirm.innerHTML = '<div class="tp-chat-end-card">'
+      + '<h3 id="tp-chat-end-confirm-title">End this conversation?</h3>'
+      + '<p>You can start a new chat later if you need help again.</p>'
+      + '<div class="tp-chat-end-actions">'
+      + '<button type="button" id="tp-chat-end-cancel">Cancel</button>'
+      + '<button type="button" id="tp-chat-end-ok">End chat</button>'
+      + '</div></div>';
 
     var file = document.createElement("input");
     file.type = "file";
@@ -1054,10 +1603,14 @@
     panel.appendChild(header);
     panel.appendChild(connBanner);
     panel.appendChild(prechat);
+    panel.appendChild(otp);
+    panel.appendChild(match);
+    panel.appendChild(formPanel);
     panel.appendChild(messages);
     panel.appendChild(chips);
     panel.appendChild(pending);
     panel.appendChild(composer);
+    panel.appendChild(endConfirm);
 
     document.body.appendChild(launcher);
     document.body.appendChild(panel);
@@ -1085,6 +1638,7 @@
           }, 50);
         }
       } else {
+        setEndConfirmVisible(false);
         panel.classList.remove("tp-open");
       }
     }
@@ -1096,7 +1650,32 @@
       e.preventDefault();
       submitPreChat();
     });
+    otpForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      verifyOtp();
+    });
+    otpResend.addEventListener("click", function () {
+      state.otpSent = false;
+      sendOtp().catch(function (err) {
+        showOtpError(err && err.message ? err.message : "Could not resend code.");
+      });
+    });
+    matchSkip.addEventListener("click", continueWithoutAccount);
+    formSubmit.addEventListener("click", submitWidgetForm);
+    formCancel.addEventListener("click", function () { setFormVisible(false); });
     endBtn.addEventListener("click", endChat);
+    document.getElementById("tp-chat-end-cancel").addEventListener("click", function () {
+      setEndConfirmVisible(false);
+    });
+    document.getElementById("tp-chat-end-ok").addEventListener("click", confirmEndChat);
+    endConfirm.addEventListener("click", function (e) {
+      if (e.target === endConfirm) setEndConfirmVisible(false);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && endConfirm.classList.contains("tp-show")) {
+        setEndConfirmVisible(false);
+      }
+    });
     attach.addEventListener("click", function () { file.click(); });
     file.addEventListener("change", function () {
       uploadFiles(file.files);

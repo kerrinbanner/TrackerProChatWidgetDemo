@@ -15,6 +15,7 @@ Lightweight, self-contained AI chat embed designed for external customer website
 - **Connection State Banner**: Real-time SignalR socket status indicator directly below the header (Reconnecting with spinner, Polling fallback, Offline alert).
 - **Responsive Mobile Bottom Sheet**: Automatically adapts to viewport width. On devices `< 600px`, expands into a native-feeling bottom sheet with touch drag-handle and iOS safe-area padding.
 - **Voice Speech-to-Text (Mic)**: Browser-native Web Speech API (`en-GB`) dictation.
+- **Email OTP**: After name and email, the widget asks for a verification code before linking an account.
 - **File & Photo Attachments**: Seamless upload to `POST /svc/c8q3/attachment` (up to 10MB; PDF, PNG, JPG, WEBP) with chip previews and deletion controls.
 - **Live SignalR Streaming**: Supports real-time token streaming (`AssistantDelta`) and multi-actor typing indicators (AI vs Human Agent).
 - **Tenant Theming**: Configurable via HTML data-attributes (`data-primary-color`, `data-accent-color`, `data-title`, `data-logo-url`).
@@ -53,8 +54,9 @@ npx --yes serve -l 5500
 3. Click **Apply & Reload Widget**.
 4. Click the floating chat launcher in the bottom right corner.
 5. Fill in the pre-chat contact form (Name, Email, Phone) and tap **Start Chat**.
-6. Try tapping **Next visit** or sending `"hello"` to test assistant response.
-7. Try tapping **Human** or **Talk to a person** to test dispatcher queue escalation.
+6. Enter the email OTP, then pick an account if more than one match is shown.
+7. Try tapping **Next visit** or sending `"hello"` to test assistant response.
+8. Try tapping **Human** or **Talk to a person** to test dispatcher queue escalation.
 
 ---
 
@@ -97,14 +99,16 @@ Include the script tag before `</body>` on any website:
 1. `POST /svc/c8q3/widget/start`
    - Payload: `{ siteKey, origin, visitorName, visitorEmail, visitorPhone? }`
    - Returns JWT `accessToken`, `chatSessionId`, and `hubPath` (e.g. `/deskline`).
-2. `POST /svc/c8q3/message`
+2. `POST /svc/c8q3/widget/otp/send` then `POST /svc/c8q3/widget/otp/verify`
+   - Sends and checks the email code. If several accounts match, the visitor picks one, then `POST /svc/c8q3/widget/identity/bind`.
+3. `POST /svc/c8q3/message`
    - Header: `Authorization: Bearer {token}`
    - Payload: `{ ChatSessionId, Text, Attachments }`
-3. `POST /svc/c8q3/escalate`
+4. `POST /svc/c8q3/escalate`
    - Queues chat for human agent in TrackerPro Admin split inbox.
-4. `POST /svc/c8q3/session/end`
+5. `POST /svc/c8q3/session/end`
    - Closes active session.
-5. SignalR Hub Events:
+6. SignalR Hub Events:
    - `ReceiveMessage(message)`: Incoming message from AI or dispatcher.
    - `Typing(payload)`: Broadcasts `{ isTyping, displayName, isAi }`.
    - `AssistantDelta(payload)`: Streams chunk deltas for progressive rendering.
