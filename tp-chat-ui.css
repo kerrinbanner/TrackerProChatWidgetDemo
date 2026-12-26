@@ -736,6 +736,11 @@
   padding: 10px 14px 12px;
 }
 
+#tp-chat-composer-form {
+  display: block;
+  margin: 0;
+}
+
 #tp-chat-toolbar {
   display: flex;
   align-items: center;

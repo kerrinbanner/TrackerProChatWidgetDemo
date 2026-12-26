@@ -1541,7 +1541,7 @@
     toolbar.appendChild(file);
 
     var form = el("form");
-    form.id = "tp-chat-form";
+    form.id = "tp-chat-composer-form";
 
     var inputWrap = el("div");
     inputWrap.id = "tp-chat-input-wrap";
