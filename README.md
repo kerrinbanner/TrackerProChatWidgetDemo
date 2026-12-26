@@ -54,7 +54,7 @@ npx --yes serve -l 5500
 3. Click **Apply & Reload Widget**.
 4. Click the floating chat launcher in the bottom right corner.
 5. Fill in the pre-chat contact form (Name, Email, Phone) and tap **Start Chat**.
-6. Enter the email OTP, then pick an account if more than one match is shown. A returning visitor whose email is already verified skips this step.
+6. Enter the email OTP, then pick an account if more than one match is shown. Jobs and visits need that selected account. A returning visitor whose account is already linked skips the picker.
 7. Try tapping **Next visit** or sending `"hello"` to test assistant response.
 8. Try tapping **Human** or **Talk to a person** to test dispatcher queue escalation.
 

@@ -56,7 +56,8 @@
     activeFormModule: null,
     activeFormVersion: 1,
     connState: "disconnected", // connecting, connected, reconnecting, disconnected, polling
-    isAgentHandling: false
+    isAgentHandling: false,
+    liveStopped: false
   };
 
   var STORAGE_KEY = "tpAiChatWidget." + (cfg.siteKey || "default");
@@ -879,15 +880,18 @@
       state.token = data.accessToken || data.AccessToken;
       state.chatSessionId = data.chatSessionId || data.ChatSessionId;
       state.hubPath = data.hubPath || data.HubPath || "/deskline";
+      state.liveStopped = false;
       state.emailVerified = !!(data.emailVerified || data.EmailVerified);
-      state.identityBound = false;
+      state.identityBound = !!(data.identityBound || data.IdentityBound);
       state.otpSent = false;
       persistSession(data);
       setConnectionBanner("connected");
       addMessage("System",
-        state.emailVerified
-          ? ("Welcome back " + (cfg.visitorName || "").trim() + ".")
-          : ("Welcome " + (cfg.visitorName || "").trim() + ". Verify your email to continue."),
+        state.identityBound
+          ? ("Welcome back " + (cfg.visitorName || "").trim() + ". Your account is linked.")
+          : (state.emailVerified
+            ? ("Welcome back " + (cfg.visitorName || "").trim() + ".")
+            : ("Welcome " + (cfg.visitorName || "").trim() + ". Verify your email to continue.")),
         "tp-msg-system");
       connectHub();
       startPolling();
@@ -936,6 +940,7 @@
       handlers: {
         onConnectionState: function (change) {
           if (!change) return;
+          if (state.liveStopped || !state.token || !state.chatSessionId) return;
           if (change.state === "connected") {
             setConnectionBanner("connected");
           } else if (change.state === "reconnecting") {
@@ -1150,13 +1155,74 @@
     }
   }
 
+  function closeChatPanel() {
+    state.open = false;
+    var panel = document.getElementById("tp-chat-panel");
+    if (panel) panel.classList.remove("tp-open");
+    setEndConfirmVisible(false);
+  }
+
+  function resetEndedChatUi() {
+    state.liveStopped = true;
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+    if (state.hub && typeof state.hub.stop === "function") {
+      try { state.hub.stop(); } catch (e) { /* ignore */ }
+    }
+    state.hub = null;
+    state.token = null;
+    state.chatSessionId = null;
+    state.preChatDone = false;
+    state.emailVerified = false;
+    state.identityBound = false;
+    state.otpSent = false;
+    state.isAgentHandling = false;
+    state.pendingAttachments = [];
+    state.renderedIds = {};
+    state.streamBuffers = {};
+    clearPersistedSession();
+    hideTypingIndicator();
+    setFormVisible(false);
+    setOtpVisible(false);
+    setMatchVisible(false);
+    setIdentityShellOpen(false);
+    var box = document.getElementById("tp-chat-messages");
+    if (box) box.innerHTML = "";
+    var input = document.getElementById("tp-chat-input");
+    if (input) input.value = "";
+    refreshPending();
+    setBusy(false);
+    setPreChatVisible(true);
+    var banner = document.getElementById("tp-chat-conn-banner");
+    if (banner) {
+      banner.className = "";
+      banner.innerHTML = "";
+      banner.style.display = "none";
+    }
+    var statusText = document.getElementById("tp-chat-header-status-text");
+    if (statusText) statusText.textContent = "Live · AI Assistant";
+    var dot = document.getElementById("tp-chat-status-dot");
+    if (dot) dot.className = "tp-header-status-dot";
+    closeChatPanel();
+  }
+
   function endChat() {
-    if (!state.token || !state.chatSessionId || state.busy) return;
+    if (state.busy) return;
+    if (!state.token || !state.chatSessionId) {
+      resetEndedChatUi();
+      return;
+    }
     setEndConfirmVisible(true);
   }
 
   function confirmEndChat() {
-    if (!state.token || !state.chatSessionId || state.busy) return;
+    if (state.busy) return;
+    if (!state.token || !state.chatSessionId) {
+      resetEndedChatUi();
+      return;
+    }
     setEndConfirmVisible(false);
     setBusy(true);
     postJson("/svc/c8q3/session/end", {
@@ -1164,27 +1230,12 @@
       Reason: "Visitor ended chat from widget"
     }, state.token)
       .then(function () {
-        addMessage("System", "Chat ended. You can start a new conversation anytime.", "tp-msg-system");
-        if (state.pollTimer) {
-          clearInterval(state.pollTimer);
-          state.pollTimer = null;
-        }
-        if (state.hub && typeof state.hub.stop === "function") {
-          try { state.hub.stop(); } catch (e) { /* ignore */ }
-        }
-        state.hub = null;
-        state.token = null;
-        state.chatSessionId = null;
-        state.preChatDone = false;
-        state.pendingAttachments = [];
-        state.renderedIds = {};
-        clearPersistedSession();
-        refreshPending();
+        resetEndedChatUi();
       })
       .catch(function (err) {
         addMessage("System", "Could not end chat: " + (err && err.message ? err.message : err), "tp-msg-system");
-      })
-      .then(function () { setBusy(false); });
+        setBusy(false);
+      });
   }
 
   function beginChatFlow() {
@@ -1656,8 +1707,7 @@
           }, 50);
         }
       } else {
-        setEndConfirmVisible(false);
-        panel.classList.remove("tp-open");
+        closeChatPanel();
       }
     }
 

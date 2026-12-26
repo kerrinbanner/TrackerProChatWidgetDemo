@@ -13,7 +13,7 @@ After enabling Pages on `main` / root:
 1. **API base:** `https://chat.trackerpro.co.uk`
 2. **Site key:** `YourCompany|tp-sample-widget-key` (e.g. `trial|tp-sample-widget-key`)
 3. Click **Apply & Reload Widget**
-4. Start chat, then complete the email OTP step. If that email is already verified on the open session, the widget skips the code screen.
+4. Start chat, then complete the email OTP step. If that email is already verified on the open session, the widget skips the code screen. If more than one account matches, pick one before asking for jobs or visits. A returning visitor whose account is already linked skips the picker.
 
 ## CORS / allowlist
 
