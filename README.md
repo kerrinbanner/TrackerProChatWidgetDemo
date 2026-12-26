@@ -68,12 +68,11 @@ Include the script tag before `</body>` on any website:
 <!-- Required dependencies: jQuery and SignalR 2.4.x -->
 <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/signalr.js/2.4.3/jquery.signalR.min.js"></script>
-<script src="/path-on-your-site/tp-chat-signalr.js"></script>
+<script src="https://trackerpro.co.uk/js/tp-chat-signalr.js"></script>
 
 <!-- TrackerPro Widget Script (automatically links tp-chat-ui.css) -->
-<!-- Host these files on the website. Chat API is the service only; it does not serve the widget JS. -->
 <script
-  src="/path-on-your-site/tp-chat-widget.js"
+  src="https://trackerpro.co.uk/js/tp-chat-widget.js"
   data-api-base="https://chat.trackerpro.co.uk"
   data-site-key="YourCompany|your-site-key"
   data-title="TrackerPro Assistant"
