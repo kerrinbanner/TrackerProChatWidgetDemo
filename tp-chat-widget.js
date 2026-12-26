@@ -344,6 +344,55 @@
     });
   }
 
+  function applyVerifyResult(data) {
+    var ok = data && (data.ok === true || data.Ok === true);
+    if (!ok) {
+      showOtpError((data && (data.message || data.Message)) || "Invalid code.");
+      return;
+    }
+    state.emailVerified = !!(data.emailVerified || data.EmailVerified);
+    state.identityBound = !!(data.identityBound || data.IdentityBound);
+    var token = data.accessToken || data.AccessToken;
+    if (token) {
+      state.token = token;
+      persistSession(data);
+      connectHub();
+    } else {
+      persistSession(data);
+    }
+    applyHistoryMessages(data.history || data.History);
+
+    var needsMatch = !!(data.needsMatchSelect || data.NeedsMatchSelect);
+    var matches = data.matches || data.Matches || [];
+    if (needsMatch && matches.length) {
+      renderMatchOptions(matches);
+      setOtpVisible(false);
+      setMatchVisible(true);
+      return;
+    }
+
+    finishIdentityUi();
+    if (state.identityBound) {
+      addMessage("System", "Email verified and account linked. You can ask about visits and jobs.", "tp-msg-system");
+    } else {
+      addMessage("System",
+        (data.message || data.Message)
+          || "Email verified. We could not match an existing account - ask a general question or talk to a person.",
+        "tp-msg-system");
+    }
+  }
+
+  function resumeVerifiedSession() {
+    setOtpVisible(false);
+    return postJson("/svc/c8q3/widget/otp/verify", {
+      chatSessionId: state.chatSessionId,
+      code: ""
+    }, state.token).then(applyVerifyResult).catch(function (err) {
+      showOtpError(err && err.message ? err.message : "Could not restore the verified session.");
+      setOtpVisible(true);
+    });
+  }
+
   function verifyOtp() {
     var codeInput = document.getElementById("tp-otp-code");
     var code = codeInput ? codeInput.value.trim() : "";
@@ -357,43 +406,7 @@
     return postJson("/svc/c8q3/widget/otp/verify", {
       chatSessionId: state.chatSessionId,
       code: code
-    }, state.token).then(function (data) {
-      var ok = data && (data.ok === true || data.Ok === true);
-      if (!ok) {
-        showOtpError((data && (data.message || data.Message)) || "Invalid code.");
-        return;
-      }
-      state.emailVerified = !!(data.emailVerified || data.EmailVerified);
-      state.identityBound = !!(data.identityBound || data.IdentityBound);
-      var token = data.accessToken || data.AccessToken;
-      if (token) {
-        state.token = token;
-        persistSession(data);
-        connectHub();
-      } else {
-        persistSession(data);
-      }
-      applyHistoryMessages(data.history || data.History);
-
-      var needsMatch = !!(data.needsMatchSelect || data.NeedsMatchSelect);
-      var matches = data.matches || data.Matches || [];
-      if (needsMatch && matches.length) {
-        renderMatchOptions(matches);
-        setOtpVisible(false);
-        setMatchVisible(true);
-        return;
-      }
-
-      finishIdentityUi();
-      if (state.identityBound) {
-        addMessage("System", "Email verified and account linked. You can ask about visits and jobs.", "tp-msg-system");
-      } else {
-        addMessage("System",
-          (data.message || data.Message)
-            || "Email verified. We could not match an existing account - ask a general question or talk to a person.",
-          "tp-msg-system");
-      }
-    }).catch(function (err) {
+    }, state.token).then(applyVerifyResult).catch(function (err) {
       showOtpError(err && err.message ? err.message : "Could not verify code.");
     }).then(function () {
       if (btn) btn.disabled = false;
@@ -591,12 +604,15 @@
   }
 
   function ensureIdentityFlow() {
-    if (state.identityBound || state.emailVerified) {
+    if (state.identityBound) {
       finishIdentityUi();
       return Promise.resolve();
     }
     setPreChatVisible(false);
     setMatchVisible(false);
+    if (state.emailVerified) {
+      return resumeVerifiedSession();
+    }
     setOtpVisible(true);
     if (state.otpSent) return Promise.resolve();
     return sendOtp().catch(function (err) {
@@ -863,13 +879,15 @@
       state.token = data.accessToken || data.AccessToken;
       state.chatSessionId = data.chatSessionId || data.ChatSessionId;
       state.hubPath = data.hubPath || data.HubPath || "/deskline";
-      state.emailVerified = false;
+      state.emailVerified = !!(data.emailVerified || data.EmailVerified);
       state.identityBound = false;
       state.otpSent = false;
       persistSession(data);
       setConnectionBanner("connected");
       addMessage("System",
-        "Welcome " + (cfg.visitorName || "").trim() + ". Verify your email to continue.",
+        state.emailVerified
+          ? ("Welcome back " + (cfg.visitorName || "").trim() + ".")
+          : ("Welcome " + (cfg.visitorName || "").trim() + ". Verify your email to continue."),
         "tp-msg-system");
       connectHub();
       startPolling();

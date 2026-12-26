@@ -15,7 +15,7 @@ Lightweight, self-contained AI chat embed designed for external customer website
 - **Connection State Banner**: Real-time SignalR socket status indicator directly below the header (Reconnecting with spinner, Polling fallback, Offline alert).
 - **Responsive Mobile Bottom Sheet**: Automatically adapts to viewport width. On devices `< 600px`, expands into a native-feeling bottom sheet with touch drag-handle and iOS safe-area padding.
 - **Voice Speech-to-Text (Mic)**: Browser-native Web Speech API (`en-GB`) dictation.
-- **Email OTP**: After name and email, the widget asks for a verification code before linking an account.
+- **Email OTP**: After name and email, the widget asks for a verification code before linking an account. If this browser session is already verified, it skips the code step.
 - **File & Photo Attachments**: Seamless upload to `POST /svc/c8q3/attachment` (up to 10MB; PDF, PNG, JPG, WEBP) with chip previews and deletion controls.
 - **Live SignalR Streaming**: Supports real-time token streaming (`AssistantDelta`) and multi-actor typing indicators (AI vs Human Agent).
 - **Tenant Theming**: Configurable via HTML data-attributes (`data-primary-color`, `data-accent-color`, `data-title`, `data-logo-url`).
@@ -54,7 +54,7 @@ npx --yes serve -l 5500
 3. Click **Apply & Reload Widget**.
 4. Click the floating chat launcher in the bottom right corner.
 5. Fill in the pre-chat contact form (Name, Email, Phone) and tap **Start Chat**.
-6. Enter the email OTP, then pick an account if more than one match is shown.
+6. Enter the email OTP, then pick an account if more than one match is shown. A returning visitor whose email is already verified skips this step.
 7. Try tapping **Next visit** or sending `"hello"` to test assistant response.
 8. Try tapping **Human** or **Talk to a person** to test dispatcher queue escalation.
 
