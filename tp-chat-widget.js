@@ -7,16 +7,21 @@
  *     src="tp-chat-widget.js"
  *     data-api-base="https://chat.trackerpro.co.uk"
  *     data-site-key="YourCompany|tp-sample-widget-key"
- *     data-title="Chat with us"
- *     async></script>
+ *     data-title="Chat with us"></script>
  */
 (function (window, document) {
   "use strict";
 
-  var SCRIPT = document.currentScript || (function () {
+  function findWidgetScript() {
+    var current = document.currentScript;
+    if (current && current.src && /tp-chat-widget(\.min)?\.js/i.test(current.src)) return current;
+    var nodes = document.querySelectorAll('script[src*="tp-chat-widget"]');
+    if (nodes.length) return nodes[nodes.length - 1];
     var scripts = document.getElementsByTagName("script");
-    return scripts[scripts.length - 1];
-  })();
+    return scripts.length ? scripts[scripts.length - 1] : current;
+  }
+
+  var SCRIPT = findWidgetScript();
 
   var scriptBase = "";
   if (SCRIPT && SCRIPT.src) {
@@ -26,13 +31,24 @@
   var cfg = {
     apiBase: (SCRIPT && SCRIPT.getAttribute("data-api-base")) || "https://chat.trackerpro.co.uk",
     siteKey: (SCRIPT && SCRIPT.getAttribute("data-site-key")) || "",
-    title: (SCRIPT && SCRIPT.getAttribute("data-title")) || "Chat with us",
+    title: (SCRIPT && SCRIPT.getAttribute("data-title")) || "Chat with Alex",
     visitorName: (SCRIPT && SCRIPT.getAttribute("data-visitor-name")) || "",
     visitorEmail: (SCRIPT && SCRIPT.getAttribute("data-visitor-email")) || "",
     visitorPhone: (SCRIPT && SCRIPT.getAttribute("data-visitor-phone")) || "",
     primaryColor: SCRIPT && SCRIPT.getAttribute("data-primary-color"),
     accentColor: SCRIPT && SCRIPT.getAttribute("data-accent-color"),
-    logoUrl: SCRIPT && SCRIPT.getAttribute("data-logo-url")
+    logoUrl: SCRIPT && SCRIPT.getAttribute("data-logo-url"),
+    embedLogoUrl: SCRIPT && SCRIPT.getAttribute("data-logo-url"),
+    assistantName: "Alex",
+    launcherText: (SCRIPT && SCRIPT.getAttribute("data-title")) || "Chat with us",
+    welcomeMessage: "Hi, I'm Alex, your AI assistant. I can help with quotations, service visits, ongoing jobs and general enquiries. How can I help you today?",
+    position: "bottom-right",
+    avatarMode: "default",
+    showNextVisit: true,
+    showOpenJobs: true,
+    showEnquire: true,
+    showQuote: true,
+    showHumanHandoff: true
   };
 
   cfg.apiBase = String(cfg.apiBase).replace(/\/+$/, "");
@@ -52,15 +68,47 @@
     preChatDone: false,
     emailVerified: false,
     identityBound: false,
+    welcomeShown: false,
     otpSent: false,
     activeFormModule: null,
     activeFormVersion: 1,
     connState: "disconnected", // connecting, connected, reconnecting, disconnected, polling
     isAgentHandling: false,
-    liveStopped: false
+    liveStopped: false,
+    expiresUtc: null,
+    signalRWait: 0,
+    refreshingSession: null
   };
 
   var STORAGE_KEY = "tpAiChatWidget." + (cfg.siteKey || "default");
+
+  function readJwtExpMs(token) {
+    try {
+      var parts = String(token || "").split(".");
+      if (parts.length < 2) return 0;
+      var b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      var payload = JSON.parse(atob(b64));
+      return payload && payload.exp ? payload.exp * 1000 : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function tokenExpired(token, expiresUtc) {
+    var exp = 0;
+    if (expiresUtc) {
+      var parsed = new Date(expiresUtc).getTime();
+      if (isFinite(parsed)) exp = parsed;
+    }
+    if (!exp) exp = readJwtExpMs(token);
+    return !!(exp && exp < Date.now() + 60000);
+  }
+
+  function isAuthError(message) {
+    var text = String(message || "").toLowerCase();
+    return text.indexOf("bearer token") >= 0 || text.indexOf("unauthorized") >= 0;
+  }
 
   function loadPersistedSession() {
     try {
@@ -68,13 +116,11 @@
       if (!raw) return;
       var saved = JSON.parse(raw);
       if (!saved || !saved.token || !saved.chatSessionId) return;
-      if (saved.expiresUtc) {
-        var exp = new Date(saved.expiresUtc).getTime();
-        if (isFinite(exp) && exp < Date.now() + 60000) return;
-      }
+      if (tokenExpired(saved.token, saved.expiresUtc)) return;
       state.token = saved.token;
       state.chatSessionId = saved.chatSessionId;
       state.hubPath = saved.hubPath || "/deskline";
+      state.expiresUtc = saved.expiresUtc || null;
       state.preChatDone = true;
       state.emailVerified = !!saved.emailVerified;
       state.identityBound = !!saved.identityBound;
@@ -86,11 +132,13 @@
 
   function persistSession(data) {
     try {
+      var expiresUtc = data && (data.expiresUtc || data.ExpiresUtc) || state.expiresUtc || null;
+      state.expiresUtc = expiresUtc;
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
         token: state.token,
         chatSessionId: state.chatSessionId,
         hubPath: state.hubPath,
-        expiresUtc: data && (data.expiresUtc || data.ExpiresUtc) || null,
+        expiresUtc: expiresUtc,
         visitorName: cfg.visitorName || "",
         visitorEmail: cfg.visitorEmail || "",
         visitorPhone: cfg.visitorPhone || "",
@@ -149,15 +197,119 @@
     document.head.appendChild(link);
 
     // Dynamic tenant theming overrides
-    if (cfg.primaryColor || cfg.accentColor) {
-      var customStyle = document.createElement("style");
+    applyThemeColors();
+  }
+
+  function applyThemeColors() {
+    var customStyle = document.getElementById("tp-chat-tenant-styles");
+    if (!customStyle) {
+      customStyle = document.createElement("style");
       customStyle.id = "tp-chat-tenant-styles";
-      var cssRules = ":root {";
-      if (cfg.primaryColor) cssRules += " --tp-chat-primary: " + cfg.primaryColor + ";";
-      if (cfg.accentColor) cssRules += " --tp-chat-accent: " + cfg.accentColor + ";";
-      cssRules += " }";
-      customStyle.textContent = cssRules;
       document.head.appendChild(customStyle);
+    }
+    var cssRules = ":root { --tp-chat-primary: " + (cfg.primaryColor || "#103d54") + ";";
+    if (cfg.accentColor) cssRules += " --tp-chat-accent: " + cfg.accentColor + ";";
+    cssRules += " }";
+    customStyle.textContent = cssRules;
+  }
+
+  function assistantLabel() {
+    return (cfg.assistantName || "Alex").trim() || "Alex";
+  }
+
+  function defaultTiaIcon() {
+    return '<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="none" stroke="currentColor" stroke-width="1.5"/><path fill="currentColor" d="M10 12.5c0-1.4 1.1-2.5 2.5-2.5h7c1.4 0 2.5 1.1 2.5 2.5v5c0 1.4-1.1 2.5-2.5 2.5H15l-3.2 2.4c-.4.3-.8 0-.8-.4V20c-1.1-.3-1.9-1.3-1.9-2.5v-5z"/></svg>';
+  }
+
+  function brandingAvatarUrl(path) {
+    if (!path) return "";
+    var full = path.indexOf("http") === 0 ? path : (cfg.apiBase + "/svc/c8q3/" + String(path).replace(/^\//, ""));
+    var origin = window.location.origin || "";
+    return full + (full.indexOf("?") >= 0 ? "&" : "?") + "origin=" + encodeURIComponent(origin) + "&t=" + Date.now();
+  }
+
+  function applyBranding(data) {
+    if (!data) return;
+    var name = data.assistantName || data.AssistantName;
+    var header = data.header || data.Header;
+    var welcome = data.welcomeMessage || data.WelcomeMessage;
+    var launcher = data.launcherText || data.LauncherText;
+    var primary = data.primaryColor || data.PrimaryColor;
+    var accent = data.accentColor || data.AccentColor;
+    var position = data.position || data.Position;
+    var avatarMode = data.avatarMode || data.AvatarMode;
+    var avatarUrl = data.avatarUrl || data.AvatarUrl;
+    if (name) cfg.assistantName = name;
+    if (header) cfg.title = header;
+    if (welcome) cfg.welcomeMessage = welcome;
+    if (launcher) cfg.launcherText = launcher;
+    if (primary) cfg.primaryColor = primary;
+    if (accent) cfg.accentColor = accent;
+    if (position) cfg.position = position;
+    if (avatarMode) cfg.avatarMode = avatarMode;
+    if (avatarUrl) cfg.logoUrl = brandingAvatarUrl(avatarUrl);
+    else if (avatarMode === "default") cfg.logoUrl = cfg.embedLogoUrl || "";
+    if (data.showNextVisit === false || data.ShowNextVisit === false) cfg.showNextVisit = false;
+    else if (data.showNextVisit === true || data.ShowNextVisit === true) cfg.showNextVisit = true;
+    if (data.showOpenJobs === false || data.ShowOpenJobs === false) cfg.showOpenJobs = false;
+    else if (data.showOpenJobs === true || data.ShowOpenJobs === true) cfg.showOpenJobs = true;
+    if (data.showEnquire === false || data.ShowEnquire === false) cfg.showEnquire = false;
+    else if (data.showEnquire === true || data.ShowEnquire === true) cfg.showEnquire = true;
+    if (data.showQuote === false || data.ShowQuote === false) cfg.showQuote = false;
+    else if (data.showQuote === true || data.ShowQuote === true) cfg.showQuote = true;
+    if (data.showHumanHandoff === false || data.ShowHumanHandoff === false) cfg.showHumanHandoff = false;
+    else if (data.showHumanHandoff === true || data.ShowHumanHandoff === true) cfg.showHumanHandoff = true;
+    applyThemeColors();
+    refreshBrandedUi();
+  }
+
+  function fetchBranding() {
+    if (!cfg.siteKey) return Promise.resolve();
+    return postJson("/svc/c8q3/widget/branding", {
+      siteKey: cfg.siteKey,
+      origin: window.location.origin || "*"
+    }).then(applyBranding).catch(function () { /* keep defaults / embed attributes */ });
+  }
+
+  function refreshBrandedUi() {
+    var launcher = document.getElementById("tp-chat-launcher");
+    var panel = document.getElementById("tp-chat-panel");
+    var title = document.getElementById("tp-chat-header-title");
+    var avatar = document.getElementById("tp-chat-header-avatar");
+    var launcherLabel = document.getElementById("tp-chat-launcher-label");
+    var humanBtn = document.getElementById("tp-chat-header-escalate");
+    var left = cfg.position === "bottom-left";
+    if (launcher) launcher.classList.toggle("tp-pos-left", left);
+    if (panel) panel.classList.toggle("tp-pos-left", left);
+    if (title) title.textContent = cfg.title || ("Chat with " + assistantLabel());
+    if (launcherLabel) launcherLabel.textContent = cfg.launcherText || "Chat with us";
+    if (avatar) {
+      if (cfg.logoUrl) {
+        avatar.innerHTML = '<img src="' + escapeHtml(cfg.logoUrl) + '" alt="" />';
+        var img = avatar.querySelector("img");
+        if (img) {
+          img.addEventListener("error", function () {
+            avatar.innerHTML = defaultTiaIcon();
+          });
+        }
+      } else {
+        avatar.innerHTML = defaultTiaIcon();
+      }
+    }
+    if (humanBtn) humanBtn.style.display = cfg.showHumanHandoff ? "" : "none";
+    var chips = document.getElementById("tp-chat-chips");
+    if (chips) {
+      var nodes = chips.querySelectorAll("[data-action-key]");
+      for (var i = 0; i < nodes.length; i++) {
+        var key = nodes[i].getAttribute("data-action-key");
+        var show = true;
+        if (key === "nextVisit") show = cfg.showNextVisit !== false;
+        if (key === "openJobs") show = cfg.showOpenJobs !== false;
+        if (key === "enquire") show = cfg.showEnquire !== false;
+        if (key === "quote") show = cfg.showQuote !== false;
+        if (key === "human") show = cfg.showHumanHandoff !== false;
+        nodes[i].style.display = show ? "" : "none";
+      }
     }
   }
 
@@ -180,7 +332,7 @@
     if (stateType === "connected") {
       banner.style.display = "none";
       if (dot) dot.className = "tp-header-status-dot";
-      if (statusText) statusText.textContent = state.isAgentHandling ? "Agent connected" : "Live · AI Assistant";
+      if (statusText) statusText.textContent = state.isAgentHandling ? "Agent connected" : "Online · AI Assistant";
       return;
     }
 
@@ -194,7 +346,7 @@
     } else if (stateType === "polling") {
       banner.classList.add("is-polling");
       banner.appendChild(el("span", null, message || "Live socket offline. Checking for updates automatically."));
-      if (statusText) statusText.textContent = "Polling mode";
+      if (statusText) statusText.textContent = "AI Assistant";
     } else if (stateType === "disconnected") {
       banner.classList.add("is-disconnected");
       banner.appendChild(el("span", null, message || "Connection lost."));
@@ -203,7 +355,7 @@
         connectHub();
       });
       banner.appendChild(retryLink);
-      if (statusText) statusText.textContent = "Offline";
+      if (statusText) statusText.textContent = "AI Assistant";
     }
   }
 
@@ -356,6 +508,7 @@
     var token = data.accessToken || data.AccessToken;
     if (token) {
       state.token = token;
+      state.expiresUtc = data.expiresUtc || data.ExpiresUtc || state.expiresUtc;
       persistSession(data);
       connectHub();
     } else {
@@ -453,6 +606,7 @@
       var token = data.accessToken || data.AccessToken;
       if (token) {
         state.token = token;
+        state.expiresUtc = data.expiresUtc || data.ExpiresUtc || state.expiresUtc;
         persistSession(data);
         connectHub();
       } else {
@@ -509,8 +663,8 @@
       chatSessionId: state.chatSessionId,
       moduleType: moduleType
     }, state.token).then(function (prefill) {
-      return fetch(apiUrl("/svc/c8q3/widget/forms/schemas"), {
-        headers: { Authorization: "Bearer " + state.token }
+      return authFetch(apiUrl("/svc/c8q3/widget/forms/schemas"), {
+        headers: { Authorization: "Bearer " + state.token, Accept: "application/json" }
       }).then(function (res) {
         return res.json().then(function (schemas) {
           return { prefill: prefill, schemas: schemas };
@@ -652,7 +806,7 @@
     if (!blobPath || !state.chatSessionId || !state.token) return;
     var url = apiUrl("/svc/c8q3/attachment/download?chatSessionId=" + encodeURIComponent(state.chatSessionId)
       + "&blobPath=" + encodeURIComponent(blobPath));
-    fetch(url, { headers: { Authorization: "Bearer " + state.token } })
+    authFetch(url, { headers: { Authorization: "Bearer " + state.token } })
       .then(function (res) {
         if (!res.ok) throw new Error("Download failed");
         return res.blob().then(function (blob) {
@@ -686,7 +840,7 @@
     dots.appendChild(el("span", "tp-typing-dot"));
     wrap.appendChild(dots);
 
-    var label = isAi ? "TrackerPro AI is thinking..." : (actorName + " is typing...");
+    var label = isAi ? (assistantLabel() + " is thinking...") : (actorName + " is typing...");
     wrap.appendChild(el("span", null, label));
 
     box.appendChild(wrap);
@@ -755,7 +909,7 @@
             files.appendChild(thumbWrap);
             var url = apiUrl("/svc/c8q3/attachment/download?chatSessionId=" + encodeURIComponent(state.chatSessionId)
               + "&blobPath=" + encodeURIComponent(a.BlobPath || a.blobPath));
-            fetch(url, { headers: { Authorization: "Bearer " + state.token } })
+            authFetch(url, { headers: { Authorization: "Bearer " + state.token } })
               .then(function (res) { return res.ok ? res.blob() : null; })
               .then(function (blob) {
                 if (!blob) return;
@@ -797,7 +951,7 @@
     }
 
     var name = msg.DisplayName || msg.displayName
-      || (sender === "agent" ? "Agent" : (sender === "system" ? "System" : "TrackerPro AI"));
+      || (sender === "agent" ? "Agent" : (sender === "system" ? "System" : assistantLabel()));
     var css = sender === "agent" ? "tp-msg-agent" : (sender === "system" ? "tp-msg-system" : "tp-msg-ai");
     var atts = msg.Attachments || msg.attachments || [];
     addMessage(name, msg.Text || msg.text || "", css, atts, id);
@@ -810,7 +964,7 @@
 
   function pollMessages() {
     if (!state.token || !state.chatSessionId) return;
-    fetch(apiUrl("/svc/c8q3/messages/" + encodeURIComponent(state.chatSessionId)), {
+    authFetch(apiUrl("/svc/c8q3/messages/" + encodeURIComponent(state.chatSessionId)), {
       headers: { Authorization: "Bearer " + state.token, Accept: "application/json" }
     }).then(function (res) {
       return res.text().then(function (raw) {
@@ -829,7 +983,73 @@
     return cfg.apiBase + path;
   }
 
-  function postJson(path, body, token) {
+  function applyStartResponse(data) {
+    state.token = data.accessToken || data.AccessToken;
+    state.chatSessionId = data.chatSessionId || data.ChatSessionId;
+    state.hubPath = data.hubPath || data.HubPath || "/deskline";
+    state.expiresUtc = data.expiresUtc || data.ExpiresUtc || null;
+    state.liveStopped = false;
+    state.emailVerified = !!(data.emailVerified || data.EmailVerified);
+    state.identityBound = !!(data.identityBound || data.IdentityBound);
+    persistSession(data);
+    if (data.branding || data.Branding) applyBranding(data.branding || data.Branding);
+    return data;
+  }
+
+  function refreshVisitorSession() {
+    if (state.refreshingSession) return state.refreshingSession;
+    if (!cfg.siteKey) {
+      return Promise.reject(new Error("Missing data-site-key (format CompanyName|key)."));
+    }
+    if (!hasVisitorIdentity()) {
+      return Promise.reject(new Error("Valid chat Bearer token required."));
+    }
+    state.token = null;
+    state.chatSessionId = null;
+    state.hub = null;
+    clearPersistedSession();
+    state.refreshingSession = postJson("/svc/c8q3/widget/start", {
+      siteKey: cfg.siteKey,
+      origin: window.location.origin || "*",
+      visitorName: (cfg.visitorName || "").trim(),
+      visitorEmail: (cfg.visitorEmail || "").trim(),
+      visitorPhone: (cfg.visitorPhone || "").trim(),
+      phone: (cfg.visitorPhone || "").trim()
+    }).then(function (data) {
+      applyStartResponse(data);
+      connectHub();
+      startPolling();
+      pollMessages();
+      return data;
+    }).then(function (data) {
+      state.refreshingSession = null;
+      return data;
+    }, function (err) {
+      state.refreshingSession = null;
+      throw err;
+    });
+    return state.refreshingSession;
+  }
+
+  function authFetch(url, options, retried) {
+    options = options || {};
+    options.headers = options.headers || {};
+    if (state.token) options.headers.Authorization = "Bearer " + state.token;
+    return fetch(url, options).then(function (res) {
+      if (res.status !== 401 || retried || !hasVisitorIdentity()) return res;
+      return refreshVisitorSession().then(function () {
+        var retry = {
+          method: options.method,
+          headers: options.headers || {},
+          body: options.body
+        };
+        retry.headers.Authorization = "Bearer " + state.token;
+        return authFetch(url, retry, true);
+      });
+    });
+  }
+
+  function postJson(path, body, token, retried) {
     var headers = { "Content-Type": "application/json", "Accept": "application/json" };
     if (token) headers.Authorization = "Bearer " + token;
     return fetch(apiUrl(path), {
@@ -840,6 +1060,11 @@
       return res.text().then(function (raw) {
         var data = null;
         try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = { message: raw }; }
+        if (res.status === 401 && token && !retried && hasVisitorIdentity()) {
+          return refreshVisitorSession().then(function () {
+            return postJson(path, body, state.token, true);
+          });
+        }
         if (!res.ok) {
           var msg = (data && (data.message || data.Message)) || (res.status + " " + res.statusText);
           throw new Error(msg);
@@ -850,6 +1075,11 @@
   }
 
   function ensureSession() {
+    if (state.token && state.chatSessionId && tokenExpired(state.token, state.expiresUtc) && hasVisitorIdentity()) {
+      return refreshVisitorSession().then(function () {
+        return ensureIdentityFlow();
+      });
+    }
     if (state.token && state.chatSessionId) {
       setPreChatVisible(false);
       if (!state.hub) {
@@ -877,15 +1107,13 @@
       visitorPhone: (cfg.visitorPhone || "").trim(),
       phone: (cfg.visitorPhone || "").trim()
     }).then(function (data) {
-      state.token = data.accessToken || data.AccessToken;
-      state.chatSessionId = data.chatSessionId || data.ChatSessionId;
-      state.hubPath = data.hubPath || data.HubPath || "/deskline";
-      state.liveStopped = false;
-      state.emailVerified = !!(data.emailVerified || data.EmailVerified);
-      state.identityBound = !!(data.identityBound || data.IdentityBound);
+      applyStartResponse(data);
       state.otpSent = false;
-      persistSession(data);
       setConnectionBanner("connected");
+      if (!state.welcomeShown && cfg.welcomeMessage) {
+        addMessage(assistantLabel(), cfg.welcomeMessage, "tp-msg-ai");
+        state.welcomeShown = true;
+      }
       addMessage("System",
         state.identityBound
           ? ("Welcome back " + (cfg.visitorName || "").trim() + ". Your account is linked.")
@@ -915,7 +1143,7 @@
     var wrap = el("div", "tp-msg tp-msg-ai");
     wrap.setAttribute("data-msg-id", tempId);
     var meta = el("span", "tp-msg-meta");
-    meta.textContent = "TrackerPro AI";
+    meta.textContent = assistantLabel();
     meta.appendChild(el("span", "tp-badge-ai", "AI"));
     wrap.appendChild(meta);
     var body = el("div", "tp-md");
@@ -925,12 +1153,28 @@
     box.scrollTop = box.scrollHeight;
   }
 
+  function signalRReady() {
+    return !!(window.TpChatSignalR && window.jQuery && typeof window.jQuery.hubConnection === "function");
+  }
+
   function connectHub() {
-    if (!window.TpChatSignalR || !state.token || !window.jQuery) {
+    if (!state.token) {
       setConnectionBanner("polling", "Live socket unavailable - using polling");
       startPolling();
       return;
     }
+    if (!signalRReady()) {
+      if (state.signalRWait < 24) {
+        state.signalRWait += 1;
+        setConnectionBanner("reconnecting", "Connecting to live updates...");
+        setTimeout(connectHub, 250);
+        return;
+      }
+      setConnectionBanner("polling", "Live socket unavailable - using polling");
+      startPolling();
+      return;
+    }
+    state.signalRWait = 0;
     setConnectionBanner("reconnecting", "Connecting to live updates...");
     window.TpChatSignalR.connect({
       apiBase: cfg.apiBase,
@@ -1025,7 +1269,7 @@
     setBusy(true);
 
     addMessage("You", text || ("[Attached " + attachments.length + " file(s)]"), "tp-msg-user", attachments);
-    showTypingIndicator("TrackerPro AI", true);
+    showTypingIndicator(assistantLabel(), true);
 
     ensureSession()
       .then(function () {
@@ -1055,6 +1299,29 @@
       });
   }
 
+  function postAttachment(file, retried) {
+    var fd = new FormData();
+    fd.append("chatSessionId", String(state.chatSessionId));
+    fd.append("file", file);
+    return fetch(apiUrl("/svc/c8q3/attachment"), {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token },
+      body: fd
+    }).then(function (res) {
+      return res.text().then(function (raw) {
+        var data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
+        if (res.status === 401 && !retried && hasVisitorIdentity()) {
+          return refreshVisitorSession().then(function () {
+            return postAttachment(file, true);
+          });
+        }
+        if (!res.ok) throw new Error((data && (data.message || data.Message)) || "Upload failed");
+        return data;
+      });
+    });
+  }
+
   function uploadFiles(fileList) {
     var files = Array.prototype.slice.call(fileList || []);
     if (!files.length) return;
@@ -1065,21 +1332,11 @@
           addMessage("System", "Only JPEG, PNG or PDF files are allowed.", "tp-msg-system");
           return;
         }
-        var fd = new FormData();
-        fd.append("chatSessionId", String(state.chatSessionId));
-        fd.append("file", file);
-        fetch(apiUrl("/svc/c8q3/attachment"), {
-          method: "POST",
-          headers: { Authorization: "Bearer " + state.token },
-          body: fd
-        }).then(function (res) {
-          return res.text().then(function (raw) {
-            var data = null;
-            try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
-            if (!res.ok) throw new Error((data && (data.message || data.Message)) || "Upload failed");
-            return data;
-          });
-        }).then(function (dto) {
+        if (!state.token) {
+          addMessage("System", "Attachment upload failed: chat session is not ready. Close and reopen the chat.", "tp-msg-system");
+          return;
+        }
+        postAttachment(file).then(function (dto) {
           state.pendingAttachments.push({
             AttachmentId: dto.AttachmentId || dto.attachmentId,
             Name: dto.Name || dto.name,
@@ -1202,9 +1459,10 @@
       banner.style.display = "none";
     }
     var statusText = document.getElementById("tp-chat-header-status-text");
-    if (statusText) statusText.textContent = "Live · AI Assistant";
+    if (statusText) statusText.textContent = "AI Assistant";
     var dot = document.getElementById("tp-chat-status-dot");
     if (dot) dot.className = "tp-header-status-dot";
+    state.welcomeShown = false;
     closeChatPanel();
   }
 
@@ -1300,7 +1558,7 @@
     launcher.id = "tp-chat-launcher";
     launcher.type = "button";
     launcher.innerHTML = '<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z"/></svg>'
-      + '<span>' + escapeHtml(cfg.title) + '</span>';
+      + '<span id="tp-chat-launcher-label">' + escapeHtml(cfg.launcherText || "Chat with us") + '</span>';
 
     // Main window panel
     var panel = el("div");
@@ -1316,21 +1574,30 @@
 
     var headerLeft = el("div", "tp-header-left");
     var avatar = el("div", "tp-header-avatar");
+    avatar.id = "tp-chat-header-avatar";
     if (cfg.logoUrl) {
-      avatar.innerHTML = '<img src="' + escapeHtml(cfg.logoUrl) + '" alt="Logo" />';
+      avatar.innerHTML = '<img src="' + escapeHtml(cfg.logoUrl) + '" alt="" />';
+      var headerImg = avatar.querySelector("img");
+      if (headerImg) {
+        headerImg.addEventListener("error", function () {
+          avatar.innerHTML = defaultTiaIcon();
+        });
+      }
     } else {
-      avatar.textContent = "TP";
+      avatar.innerHTML = defaultTiaIcon();
     }
     headerLeft.appendChild(avatar);
 
     var headerInfo = el("div", "tp-header-info");
-    headerInfo.appendChild(el("span", "tp-header-title", cfg.title));
+    var headerTitle = el("span", "tp-header-title", cfg.title);
+    headerTitle.id = "tp-chat-header-title";
+    headerInfo.appendChild(headerTitle);
 
     var headerStatus = el("span", "tp-header-status");
     var statusDot = el("span", "tp-header-status-dot");
     statusDot.id = "tp-chat-status-dot";
     headerStatus.appendChild(statusDot);
-    var statusText = el("span", null, "Live · AI Assistant");
+    var statusText = el("span", null, "AI Assistant");
     statusText.id = "tp-chat-header-status-text";
     headerStatus.appendChild(statusText);
     headerInfo.appendChild(headerStatus);
@@ -1476,24 +1743,28 @@
 
     var chipConfigs = [
       {
+        key: "nextVisit",
         label: "Next visit",
         icon: '<svg viewBox="0 0 24 24"><path d="M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zm0-12H5V6h14v2z"/></svg>',
         intentMessage: "When is our next scheduled engineer visit?",
         needsBound: true
       },
       {
+        key: "openJobs",
         label: "Open jobs",
         icon: '<svg viewBox="0 0 24 24"><path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z"/></svg>',
         intentMessage: "What are the open jobs or service calls for this site?",
         needsBound: true
       },
       {
+        key: "enquire",
         label: "Enquire",
         icon: '<svg viewBox="0 0 24 24"><path d="M20 15.5c-1.25 0-2.45-.2-3.57-.57-.35-.11-.74-.03-1.02.24l-2.2 2.2c-2.83-1.44-5.15-3.75-6.59-6.59l2.2-2.21c.28-.27.36-.66.25-1.01C8.7 6.45 8.5 5.25 8.5 4c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1 0 9.39 7.61 17 17 17 .55 0 1-.45 1-1v-3.5c0-.55-.45-1-1-1z"/></svg>',
         formModule: "Call",
         needsBound: true
       },
       {
+        key: "quote",
         label: "Quote / estimate",
         icon: '<svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>',
         formModule: "Quote",
@@ -1513,6 +1784,7 @@
         needsEmail: true
       },
       {
+        key: "human",
         label: "Talk to a person",
         icon: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z"/></svg>',
         action: "escalate"
@@ -1522,6 +1794,7 @@
     chipConfigs.forEach(function (c) {
       var chipBtn = el("button", "tp-chip");
       chipBtn.type = "button";
+      if (c.key) chipBtn.setAttribute("data-action-key", c.key);
       chipBtn.innerHTML = c.icon + "<span>" + escapeHtml(c.label) + "</span>";
       chipBtn.addEventListener("click", function () {
         if (c.action === "escalate") {
@@ -1680,9 +1953,12 @@
     panel.appendChild(pending);
     panel.appendChild(composer);
     panel.appendChild(endConfirm);
+    var powered = el("div", "tp-chat-powered", "Powered by Tracker Pro");
+    panel.appendChild(powered);
 
     document.body.appendChild(launcher);
     document.body.appendChild(panel);
+    refreshBrandedUi();
 
     function submitComposer() {
       var text = (input.value || "").trim();
@@ -1774,6 +2050,7 @@
       return;
     }
     buildUi();
+    fetchBranding();
   }
 
   window.TrackerProChatWidget = {
